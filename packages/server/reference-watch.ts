@@ -1,5 +1,5 @@
-import chokidar, { type FSWatcher } from "chokidar";
-import { existsSync, statSync } from "fs";
+import chokidar, { type FSWatcher as ChokidarWatcher } from "chokidar";
+import { existsSync, statSync, watch, type FSWatcher as NativeWatcher } from "fs";
 import { isAbsolute, relative } from "path";
 import { isFileBrowserExcludedPath } from "@plannotator/shared/reference-common";
 import { resolveUserPath } from "@plannotator/shared/resolve-file";
@@ -15,8 +15,8 @@ interface FileBrowserChangeEvent {
 interface WatchEntry {
 	dirPath: string;
 	subscribers: Map<ReadableStreamDefaultController, string>;
-	contentWatcher: FSWatcher | null;
-	gitWatcher: FSWatcher | null;
+	contentWatcher: CloseableWatcher | null;
+	gitWatcher: ChokidarWatcher | null;
 	debounceTimer: ReturnType<typeof setTimeout> | null;
 }
 
@@ -24,6 +24,8 @@ const HEARTBEAT_MS = 30_000;
 const DEBOUNCE_MS = 180;
 const watchers = new Map<string, WatchEntry>();
 const encoder = new TextEncoder();
+
+type CloseableWatcher = { close: () => void | Promise<void> };
 
 function serialize(event: FileBrowserChangeEvent): Uint8Array {
 	return encoder.encode(`data: ${JSON.stringify(event)}\n\n`);
@@ -33,6 +35,24 @@ export function isFileBrowserWatchIgnoredPath(path: string, root: string): boole
 	const rel = relative(root, path).replace(/\\/g, "/");
 	if (!rel || rel.startsWith("..") || isAbsolute(rel)) return false;
 	return isFileBrowserExcludedPath(rel);
+}
+
+function getNativeWatchRelativePath(filename: string | Buffer | null | undefined, root: string): string | null {
+	if (!filename) return null;
+	const value = filename.toString();
+	if (!value) return null;
+	const rel = isAbsolute(value) ? relative(root, value) : value;
+	return rel.replace(/\\/g, "/");
+}
+
+export function shouldRefreshForNativeFileBrowserEvent(
+	filename: string | Buffer | null | undefined,
+	root: string,
+): boolean {
+	const rel = getNativeWatchRelativePath(filename, root);
+	if (!rel) return true;
+	if (rel.startsWith("..") || isAbsolute(rel)) return true;
+	return !isFileBrowserExcludedPath(rel);
 }
 
 function isValidDirectory(dirPath: string): boolean {
@@ -56,6 +76,39 @@ function broadcast(entry: WatchEntry, reason: FileBrowserChangeEvent["reason"]):
 		} catch {
 			entry.subscribers.delete(subscriber);
 		}
+	}
+}
+
+function createContentWatcher(dirPath: string, onChange: () => void): CloseableWatcher {
+	const nativeWatcher = createNativeContentWatcher(dirPath, onChange);
+	if (nativeWatcher) return nativeWatcher;
+
+	// Fallback for runtimes/filesystems without recursive native watch support.
+	const watcher = chokidar.watch(dirPath, {
+		ignoreInitial: true,
+		persistent: true,
+		ignored: (path) => isFileBrowserWatchIgnoredPath(path, dirPath),
+		awaitWriteFinish: {
+			stabilityThreshold: 120,
+			pollInterval: 30,
+		},
+	});
+	watcher.on("all", onChange);
+	watcher.on("error", onChange);
+	return watcher;
+}
+
+function createNativeContentWatcher(dirPath: string, onChange: () => void): NativeWatcher | null {
+	try {
+		// Native recursive watch starts without chokidar's initial directory crawl.
+		// We only need a "something changed" signal; the tree snapshot endpoint remains authoritative.
+		const watcher = watch(dirPath, { recursive: true }, (_eventType, filename) => {
+			if (shouldRefreshForNativeFileBrowserEvent(filename, dirPath)) onChange();
+		});
+		watcher.on("error", onChange);
+		return watcher;
+	} catch {
+		return null;
 	}
 }
 
@@ -93,17 +146,7 @@ function ensureWatcher(dirPath: string): WatchEntry {
 		debounceTimer: null,
 	};
 
-	entry.contentWatcher = chokidar.watch(dirPath, {
-		ignoreInitial: true,
-		persistent: true,
-		ignored: (path) => isFileBrowserWatchIgnoredPath(path, dirPath),
-		awaitWriteFinish: {
-			stabilityThreshold: 120,
-			pollInterval: 30,
-		},
-	});
-	entry.contentWatcher.on("all", () => scheduleBroadcast(entry, "files"));
-	entry.contentWatcher.on("error", () => scheduleBroadcast(entry, "files"));
+	entry.contentWatcher = createContentWatcher(dirPath, () => scheduleBroadcast(entry, "files"));
 
 	const gitWatchPaths = getGitMetadataWatchPaths(dirPath);
 	if (gitWatchPaths.length > 0) {

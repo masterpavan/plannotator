@@ -2,7 +2,11 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
-import { handleFileBrowserFilesStream, isFileBrowserWatchIgnoredPath } from "./reference-watch";
+import {
+	handleFileBrowserFilesStream,
+	isFileBrowserWatchIgnoredPath,
+	shouldRefreshForNativeFileBrowserEvent,
+} from "./reference-watch";
 
 const tempDirs: string[] = [];
 
@@ -61,6 +65,16 @@ describe("handleFileBrowserFilesStream", () => {
 		expect(isFileBrowserWatchIgnoredPath(join(root, "docs", "plan.md"), root)).toBe(false);
 		expect(isFileBrowserWatchIgnoredPath(root, root)).toBe(false);
 		expect(isFileBrowserWatchIgnoredPath(join(dirname(root), "outside", "node_modules"), root)).toBe(false);
+	});
+
+	test("filters native watch events with the same excluded path rules", () => {
+		const root = join(tmpdir(), "plannotator-watch-root");
+
+		expect(shouldRefreshForNativeFileBrowserEvent("docs/plan.md", root)).toBe(true);
+		expect(shouldRefreshForNativeFileBrowserEvent("packages/app/node_modules/pkg/readme.md", root)).toBe(false);
+		expect(shouldRefreshForNativeFileBrowserEvent(join(root, "docs", "dist", "generated.md"), root)).toBe(false);
+		expect(shouldRefreshForNativeFileBrowserEvent(undefined, root)).toBe(true);
+		expect(shouldRefreshForNativeFileBrowserEvent(join(dirname(root), "outside", "plan.md"), root)).toBe(true);
 	});
 
 	test("opens one SSE stream for multiple roots", async () => {

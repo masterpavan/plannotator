@@ -45,6 +45,22 @@ function installFetchResponses(responses: Response[]): string[] {
   return calls;
 }
 
+function installDeferredFetch(): {
+  calls: string[];
+  resolve: (response: Response) => void;
+} {
+  const calls: string[] = [];
+  let resolve: (response: Response) => void = () => {};
+  const pending = new Promise<Response>((next) => {
+    resolve = next;
+  });
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    calls.push(String(input));
+    return pending;
+  }) as unknown as typeof fetch;
+  return { calls, resolve };
+}
+
 function installMockEventSource(): void {
   MockEventSource.instances = [];
   globalThis.EventSource = MockEventSource as unknown as typeof EventSource;
@@ -183,6 +199,38 @@ describe("useFileBrowser", () => {
     await tick(150);
     expect(calls).toHaveLength(2);
     expect(session.result.current!.dirs[0]?.tree).toEqual(reconnectedTree);
+
+    await session.unmount();
+  });
+
+  test.skipIf(!hasDom)("waits for the first tree snapshot before opening the live stream", async () => {
+    installMockEventSource();
+    const dirPath = "/tmp/plannotator-docs";
+    const tree: VaultNode[] = [{ type: "file", name: "a.md", path: "a.md" }];
+    const deferred = installDeferredFetch();
+
+    const session = await mountHook();
+    await act(async () => {
+      session.result.current!.fetchTree(dirPath);
+      await Promise.resolve();
+    });
+
+    expect(deferred.calls).toHaveLength(1);
+    expect(session.result.current!.dirs[0]).toMatchObject({
+      path: dirPath,
+      isLoading: true,
+    });
+    expect(MockEventSource.instances).toHaveLength(0);
+
+    deferred.resolve(response({ tree }));
+    await tick(0);
+
+    expect(session.result.current!.dirs[0]).toMatchObject({
+      path: dirPath,
+      isLoading: false,
+      hasLoadedTree: true,
+    });
+    expect(MockEventSource.instances).toHaveLength(1);
 
     await session.unmount();
   });

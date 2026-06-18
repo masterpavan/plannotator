@@ -18,6 +18,8 @@ export interface DirState {
   isLoading: boolean;
   error: string | null;
   workspaceStatus?: WorkspaceStatusPayload;
+  /** True after the first successful snapshot; live watching waits for this so watcher setup cannot block initial load. */
+  hasLoadedTree?: boolean;
   /** When true, fetches via /api/reference/obsidian/files and opens docs via /api/reference/obsidian/doc */
   isVault?: boolean;
 }
@@ -107,7 +109,7 @@ export function useFileBrowser(): UseFileBrowserReturn {
             : d
         );
       }
-      return [...prev, { path: dirPath, name, tree: [], isLoading: true, error: null }];
+      return [...prev, { path: dirPath, name, tree: [], isLoading: true, error: null, hasLoadedTree: false }];
     });
 
     try {
@@ -128,6 +130,7 @@ export function useFileBrowser(): UseFileBrowserReturn {
                   tree: options.quiet ? [] : d.tree,
                   workspaceStatus: options.quiet ? undefined : d.workspaceStatus,
                   isLoading: false,
+                  hasLoadedTree: false,
                   error,
                 }
                 : { ...d, isLoading: false, error: d.error }
@@ -146,6 +149,7 @@ export function useFileBrowser(): UseFileBrowserReturn {
               tree: data.tree,
               workspaceStatus,
               isLoading: false,
+              hasLoadedTree: true,
               error: null,
             }
             : d
@@ -189,6 +193,7 @@ export function useFileBrowser(): UseFileBrowserReturn {
           tree: [],
           isLoading: false,
           error: null,
+          hasLoadedTree: false,
         }));
         return [...regularDirs, ...vaultDirs];
       });
@@ -262,7 +267,7 @@ export function useFileBrowser(): UseFileBrowserReturn {
 
   const watchDirsKey = useMemo(
     () => dirs
-      .filter((dir) => !dir.isVault && !dir.error)
+      .filter((dir) => !dir.isVault && !dir.error && dir.hasLoadedTree)
       .map((dir) => dir.path)
       .sort()
       .join("\n"),
